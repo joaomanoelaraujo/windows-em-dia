@@ -7,10 +7,17 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: System.Reflection.AssemblyTitle("Windows em Dia")]
+[assembly: System.Reflection.AssemblyProduct("Windows em Dia")]
+[assembly: System.Reflection.AssemblyDescription("Utilitário portátil de espaço, limpeza e desempenho do Windows")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace WindowsEmDia
 {
@@ -19,6 +26,7 @@ namespace WindowsEmDia
         public string Path;
         public long Bytes;
         public bool Folder;
+        public int DuplicateGroup;
     }
 
     internal sealed class ScanResult
@@ -26,6 +34,7 @@ namespace WindowsEmDia
         public readonly List<DiskItem> Items = new List<DiskItem>();
         public readonly List<DiskItem> Large = new List<DiskItem>();
         public readonly List<DiskItem> Review = new List<DiskItem>();
+        public readonly Dictionary<string, long> Categories = new Dictionary<string, long>();
         public long Bytes;
         public long Files;
         public long Skipped;
@@ -65,6 +74,38 @@ namespace WindowsEmDia
         private static readonly HashSet<string> ReviewExtensions = new HashSet<string>(
             new[] { ".msi", ".msix", ".appx", ".iso", ".zip", ".rar", ".7z", ".cab" },
             StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, string> Categories = ExtensionCategories();
+        private static readonly string[] SystemFolders = new[]
+        {
+            Environment.SpecialFolder.Windows, Environment.SpecialFolder.CommonApplicationData,
+            Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86,
+            Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData
+        }.Select(Environment.GetFolderPath).Where(folder => !string.IsNullOrEmpty(folder))
+            .Select(folder => folder.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar).ToArray();
+
+        private static Dictionary<string, string> ExtensionCategories()
+        {
+            var groups = new Dictionary<string, string>
+            {
+                { "Vídeos", ".mp4 .mkv .avi .mov .wmv .webm .m4v" },
+                { "Fotos", ".jpg .jpeg .png .webp .gif .heic .bmp .tiff .raw .dng" },
+                { "Áudio", ".mp3 .wav .flac .ogg .m4a .aac .wma" },
+                { "Documentos", ".pdf .doc .docx .xls .xlsx .ppt .pptx .txt .csv .odt .ods .epub" },
+                { "Compactados", ".zip .7z .rar .gz .tar .cab .xz .bz2" },
+                { "Instaladores", ".msi .msix .appx .appxbundle .msixbundle .iso" },
+                { "Programas", ".exe .dll .sys .ocx .lib .jar .pyd" }
+            };
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in groups)
+                foreach (string extension in entry.Value.Split(' ')) map.Add(extension, entry.Key);
+            return map;
+        }
+
+        private static bool SystemPath(string path)
+        {
+            string directoryPath = path.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return SystemFolders.Any(folder => directoryPath.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
+        }
 
         public static string Size(long bytes)
         {
@@ -143,15 +184,19 @@ namespace WindowsEmDia
             }
         }
 
-        private static IEnumerable<DiskItem> Files(string path, CancellationToken token, Action skipped)
+        private static IEnumerable<DiskItem> Files(string path, CancellationToken token, Action skipped, bool excludeSystem = false)
         {
             var directories = new Stack<string>();
+            if (excludeSystem && SystemPath(path)) yield break;
             directories.Push(path);
             while (directories.Count > 0)
             {
                 foreach (var item in Entries(directories.Pop(), token, skipped))
                 {
-                    if (item.Folder) directories.Push(item.Path);
+                    if (item.Folder)
+                    {
+                        if (!excludeSystem || !SystemPath(item.Path)) directories.Push(item.Path);
+                    }
                     else yield return item;
                 }
             }
@@ -173,23 +218,23 @@ namespace WindowsEmDia
             var largest = new SortedSet<DiskItem>(new SizeComparer());
             var review = new SortedSet<DiskItem>(largest.Comparer);
             DateTime reviewCutoff = DateTime.UtcNow.AddDays(-90);
-            var systemFolders = new[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.CommonApplicationData,
-                Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86,
-                Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData }
-                .Select(Environment.GetFolderPath).Where(folder => !string.IsNullOrEmpty(folder))
-                .Select(folder => folder.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar).ToArray();
             Action skipped = delegate { result.Skipped++; };
             Action<DiskItem> count = delegate(DiskItem item)
             {
                 result.Files++;
                 result.Bytes += item.Bytes;
+                string extension = Path.GetExtension(item.Path);
+                string category;
+                if (!Categories.TryGetValue(extension, out category)) category = "Outros";
+                long previous;
+                result.Categories.TryGetValue(category, out previous);
+                result.Categories[category] = previous + item.Bytes;
                 if (largest.Count < 250 || largest.Comparer.Compare(item, largest.Min) > 0)
                 {
                     largest.Add(item);
                     if (largest.Count > 250) largest.Remove(largest.Min);
                 }
-                if (item.Bytes >= 1024 * 1024 && ReviewExtensions.Contains(Path.GetExtension(item.Path)) &&
-                    !systemFolders.Any(folder => item.Path.StartsWith(folder, StringComparison.OrdinalIgnoreCase)))
+                if (item.Bytes >= 1024 * 1024 && ReviewExtensions.Contains(extension) && !SystemPath(item.Path))
                 {
                     try
                     {
@@ -226,6 +271,74 @@ namespace WindowsEmDia
             return result;
         }
 
+        public static List<DiskItem> FindDuplicates(string path, CancellationToken token, IProgress<long> progress)
+        {
+            if (!PlainPath(path)) throw new IOException("Selecione uma pasta local sem redirecionamento.");
+            if (SystemPath(path)) throw new IOException("Escolha uma pasta de dados para procurar cópias.");
+            var bySize = new Dictionary<long, List<DiskItem>>();
+            foreach (var file in Files(path, token, delegate { }, true))
+            {
+                if (file.Bytes < 1024 * 1024) continue;
+                List<DiskItem> group;
+                if (!bySize.TryGetValue(file.Bytes, out group)) bySize[file.Bytes] = group = new List<DiskItem>();
+                group.Add(file);
+            }
+
+            var result = new List<DiskItem>();
+            var buffer = new byte[128 * 1024];
+            var identities = new HashSet<string>();
+            int groupNumber = 0;
+            long processed = 0;
+            using (var hash = SHA256.Create())
+            foreach (var sizeGroup in bySize.Where(entry => entry.Value.Count > 1).OrderByDescending(entry => entry.Key))
+            {
+                var matches = new Dictionary<string, List<DiskItem>>();
+                foreach (var file in sizeGroup.Value)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        if (!PlainPath(file.Path)) continue;
+                        FileAttributes attributes = File.GetAttributes(file.Path);
+                        if ((attributes & (FileAttributes.Offline | FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                        using (var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                            buffer.Length, FileOptions.SequentialScan))
+                        {
+                            FileData data;
+                            if (stream.Length != file.Bytes || !GetFileInformationByHandle(stream.SafeFileHandle, out data)) continue;
+                            string id = data.Volume + ":" + data.IndexHigh + ":" + data.IndexLow;
+                            if (data.Links > 1 && !identities.Add(id)) continue;
+                            hash.Initialize();
+                            int count;
+                            while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                hash.TransformBlock(buffer, 0, count, null, 0);
+                            }
+                            hash.TransformFinalBlock(buffer, 0, 0);
+                            string fingerprint = Convert.ToBase64String(hash.Hash);
+                            List<DiskItem> identical;
+                            if (!matches.TryGetValue(fingerprint, out identical)) matches[fingerprint] = identical = new List<DiskItem>();
+                            identical.Add(file);
+                        }
+                    }
+                    catch (Exception error) { if (!FileError(error)) throw; }
+                    processed++;
+                    if (progress != null && processed % 16 == 0) progress.Report(processed);
+                }
+                foreach (var group in matches.Values.Where(group => group.Count > 1))
+                {
+                    groupNumber++;
+                    foreach (var item in group)
+                    {
+                        item.DuplicateGroup = groupNumber;
+                        result.Add(item);
+                    }
+                }
+            }
+            return result;
+        }
+
         public static List<CleanupTarget> Targets()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -235,7 +348,11 @@ namespace WindowsEmDia
                 new CleanupTarget("Temporários do usuário", "Arquivos antigos na pasta Temp do perfil.",
                     Path.Combine(local, "Temp")),
                 new CleanupTarget("Temporários do Windows", "Arquivos antigos em Windows\\Temp. Sujeito a permissões.",
-                    Path.Combine(windows, "Temp"))
+                    Path.Combine(windows, "Temp")),
+                new CleanupTarget("Cache de shaders DirectX", "Shaders antigos que o Windows pode recompilar.",
+                    Path.Combine(local, "D3DSCache")),
+                new CleanupTarget("Cache do npm", "Pacotes antigos do cache local padrão do npm.",
+                    Path.Combine(local, "npm-cache", "_cacache"))
             };
             string[,] browsers = { { "Chrome", @"Google\Chrome" }, { "Edge", @"Microsoft\Edge" },
                 { "Brave", @"BraveSoftware\Brave-Browser" } };
@@ -413,6 +530,17 @@ namespace WindowsEmDia
     {
         public static readonly KeyValuePair<string, string>[] OptionalApps =
         {
+            new KeyValuePair<string, string>("Microsoft.Copilot", "Microsoft Copilot"),
+            new KeyValuePair<string, string>("Microsoft.549981C3F5F10", "Cortana"),
+            new KeyValuePair<string, string>("Microsoft.OutlookForWindows", "Outlook (novo)"),
+            new KeyValuePair<string, string>("MSTeams", "Microsoft Teams"),
+            new KeyValuePair<string, string>("Microsoft.GamingApp", "Xbox"),
+            new KeyValuePair<string, string>("Microsoft.XboxGamingOverlay", "Xbox Game Bar"),
+            new KeyValuePair<string, string>("Microsoft.YourPhone", "Vincular ao Celular"),
+            new KeyValuePair<string, string>("Microsoft.Windows.DevHome", "Dev Home"),
+            new KeyValuePair<string, string>("Microsoft.Todos", "Microsoft To Do"),
+            new KeyValuePair<string, string>("Microsoft.ZuneVideo", "Filmes e TV"),
+            new KeyValuePair<string, string>("Microsoft.WindowsMaps", "Mapas do Windows"),
             new KeyValuePair<string, string>("Microsoft.MicrosoftSolitaireCollection", "Microsoft Solitaire Collection"),
             new KeyValuePair<string, string>("Microsoft.BingNews", "Microsoft Notícias"),
             new KeyValuePair<string, string>("Microsoft.BingWeather", "Microsoft Clima"),
@@ -431,6 +559,38 @@ namespace WindowsEmDia
             string arguments = "-NoLogo -NoProfile -NonInteractive -EncodedCommand " +
                 Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             return Run(@"WindowsPowerShell\v1.0\powershell.exe", arguments, elevated);
+        }
+
+        public static ToolResult RemoveProvisionedApps(IEnumerable<string> selected)
+        {
+            var apps = selected.ToList();
+            var allowed = new HashSet<string>(OptionalApps.Select(app => app.Key), StringComparer.Ordinal);
+            if (apps.Count < 1 || apps.Count > 29 || apps.Any(app => !allowed.Contains(app)))
+                throw new ArgumentException("Escolha apps do catálogo.");
+            string names = string.Join(",", apps.Select(app => "'" + app + "'"));
+            return PowerShell("$apps=@(" + names + "); $result=536870912; " +
+                "for($i=0;$i -lt $apps.Count;$i++) { $name=$apps[$i]; $failed=$false; " +
+                "try { Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $name | ForEach-Object { " +
+                "Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName | Out-Null } } catch { $failed=$true }; " +
+                "try { $installed=@(Get-AppxPackage -AllUsers -PackageTypeFilter Bundle -Name $name); " +
+                "$installed | ForEach-Object { Remove-AppxPackage -AllUsers -Package $_.PackageFullName -Confirm:$false }; " +
+                "Get-AppxPackage -AllUsers -PackageTypeFilter Main -Name $name | Where-Object { " +
+                "$_.PackageUserInformation | Where-Object InstallState -eq 'Installed' } | ForEach-Object { " +
+                "Remove-AppxPackage -AllUsers -Package $_.PackageFullName -Confirm:$false }; " +
+                "if ((Get-AppxPackage -AllUsers -PackageTypeFilter Main -Name $name | Where-Object { " +
+                "$_.PackageUserInformation | Where-Object InstallState -eq 'Installed' }) -or " +
+                "(Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $name)) { $failed=$true } " +
+                "} catch { $failed=$true }; if($failed) { $result=$result -bor (1 -shl $i) } }; exit $result", true);
+        }
+
+        public static ToolResult RemoveEdge()
+        {
+            string winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "WindowsApps", "winget.exe");
+            var info = new FileInfo(winget);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                throw new InvalidOperationException("O atalho do WinGet não está disponível. Confira o Edge em Aplicativos instalados.");
+            return Run(winget, "uninstall --id Microsoft.Edge --exact --source winget --disable-interactivity", false);
         }
 
         public static ToolResult Run(string executable, string arguments, bool elevated)
