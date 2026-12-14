@@ -15,6 +15,12 @@ namespace WindowsEmDia
         [STAThread]
         public static void Main()
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs error)
+            {
+                MessageBox.Show("Ocorreu um erro inesperado, mas o programa continua aberto.\n\n" + error.Exception.Message,
+                    "Windows em Dia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            };
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainWindow());
@@ -23,26 +29,26 @@ namespace WindowsEmDia
 
     internal sealed partial class MainWindow : Form
     {
-        private static readonly Color Canvas = Color.FromArgb(238, 244, 249);
-        private static readonly Color Ink = Color.FromArgb(21, 36, 53);
-        private static readonly Color Muted = Color.FromArgb(68, 86, 107);
-        private static readonly Color Forest = Color.FromArgb(19, 56, 44);
-        private static readonly Color Mint = Color.FromArgb(186, 235, 200);
-        private static readonly Color Line = Color.FromArgb(211, 223, 232);
         private readonly Panel content = new Panel();
-        private readonly Label status = new Label();
-        private readonly Button cancel = new Button();
-        private readonly List<Button> navigation = new List<Button>();
+        private readonly Label status = new Txt();
+        private readonly Btn cancel = new Btn();
+        private readonly List<NavItem> navigation = new List<NavItem>();
         private readonly List<Panel> pages = new List<Panel>();
+        private readonly Activity activity = new Activity();
+        private TableLayoutPanel shell;
+        private Panel sideFoot;
+        private BrandMark brand;
+        private Label themeCaption;
+        private bool compact;
         private CancellationTokenSource active;
         private bool busy;
-        private ComboBox drives;
+        private Dropdown drives;
         private Label volumeText;
         private VolumeMeter volumeMeter;
         private Label scanSummary;
         private DataGridView diskGrid;
         private TextBox filter;
-        private ComboBox view;
+        private Dropdown view;
         private Button openItem;
         private Button parent;
         private Button findDuplicates;
@@ -50,24 +56,24 @@ namespace WindowsEmDia
         private ScanResult scan;
         private List<DiskItem> diskRows = new List<DiskItem>();
         private List<CleanupFile> cleanupRows = new List<CleanupFile>();
-        private CheckedListBox cleanupList;
+        private CheckList cleanupList;
         private Label cleanupSummary;
         private Button cleanButton;
         private DataGridView cleanupGrid;
         private CleanupPreview preview;
-        private CheckedListBox appList;
+        private CheckList appList;
         private Label appsSummary;
         private Button removeApps;
         private bool loadedApps;
         private HashSet<string> detectedApps;
-        private CheckedListBox startupList;
+        private CheckList startupList;
         private readonly ToolTip tooltips = new ToolTip();
 
         private sealed class VolumeMeter : Control
         {
             public double UsedFraction { get; private set; }
-            public Color TrackColor = Line;
-            public Color FillColor = Accent;
+
+            public VolumeMeter() { SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true); }
 
             public void SetFraction(double fraction)
             {
@@ -77,12 +83,17 @@ namespace WindowsEmDia
 
             protected override void OnPaint(PaintEventArgs args)
             {
-                using (var track = new SolidBrush(TrackColor))
-                using (var fill = new SolidBrush(FillColor))
-                {
-                    args.Graphics.FillRectangle(track, ClientRectangle);
-                    args.Graphics.FillRectangle(fill, 0, 0, (int)(Width * UsedFraction), Height);
-                }
+                var g = args.Graphics;
+                var p = Ui.P;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.Clear(Parent == null ? p.Canvas : Parent.BackColor);
+                float height = 6 * g.DpiY / 96f;
+                var track = new RectangleF(0, (Height - height) / 2, Width, height);
+                Ui.FillRound(g, track, height / 2, p.Border, null, 0);
+                if (UsedFraction <= 0) return;
+                Color color = UsedFraction > .95 ? p.Danger : (UsedFraction > .85 ? p.Warn : p.Accent);
+                Ui.FillRound(g, new RectangleF(track.X, track.Y, (float)Math.Max(height, Width * UsedFraction), height),
+                    height / 2, color, null, 0);
             }
         }
 
@@ -90,66 +101,69 @@ namespace WindowsEmDia
         {
             Text = "Windows em Dia";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            ClientSize = new Size(1200, 795);
-            MinimumSize = new Size(1020, 680);
+            ClientSize = new Size(1200, 790);
+            MinimumSize = new Size(980, 660);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
-            Font = new Font("Segoe UI", 10);
-            ForeColor = Ink;
-            BackColor = Canvas;
+            Font = Ui.Font(9.5f, false);
 
-            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 218));
+            shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 248));
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Controls.Add(shell);
+            sideHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
             sidebar = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty,
-                BackColor = Forest, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                Padding = new Padding(16, 26, 12, 0) };
-            shell.Controls.Add(sidebar, 0, 0);
-            var brand = LabelFor("Windows\nem Dia", 24, Mint, true);
-            brand.AutoSize = false;
-            brand.Size = new Size(174, 90);
-            brand.Margin = new Padding(7, 0, 0, 22);
+                FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(12, 18, 12, 0) };
+            sideFoot = new Panel { Dock = DockStyle.Bottom, Height = 78 };
+            var edge = new Panel { Dock = DockStyle.Right, Width = 1, Tag = "edge" };
+            sideHost.Controls.Add(sidebar);
+            sideHost.Controls.Add(sideFoot);
+            sideHost.Controls.Add(edge);
+            sidebar.BringToFront();
+            shell.Controls.Add(sideHost, 0, 0);
+            brand = new BrandMark { Size = new Size(224, 40), Margin = new Padding(0, 0, 0, 18) };
             sidebar.Controls.Add(brand);
-            string[] names = { "Gerenciador de espaço", "Limpeza", "Debloat", "Inicialização", "Manutenção", "Desempenho" };
+            string[] names = { "Gerenciador de espaço", "Limpeza", "Debloat", "Inicialização", "Manutenção", "Desempenho", "Internet" };
+            string[] icons = { "disk", "clean", "apps", "startup", "tools", "gauge", "wifi" };
             for (int index = 0; index < names.Length; index++)
             {
                 int selected = index;
-                var button = ButtonFor(names[index], delegate { ShowPage(selected); }, false);
-                button.Size = new Size(180, 42);
-                button.Margin = new Padding(0, 0, 0, 7);
-                button.TextAlign = ContentAlignment.MiddleLeft;
-                button.Padding = new Padding(9, 0, 0, 0);
-                button.FlatAppearance.BorderSize = 0;
-                navigation.Add(button);
-                sidebar.Controls.Add(button);
+                var item = new NavItem { Text = names[index], Icon = icons[index], Size = new Size(224, 38) };
+                item.Click += delegate { ShowPage(selected); };
+                navigation.Add(item);
+                sidebar.Controls.Add(item);
             }
 
-            var right = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 1, RowCount = 2 };
+            var right = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 1, RowCount = 3 };
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 2));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             shell.Controls.Add(right, 1, 0);
             content.Dock = DockStyle.Fill;
             content.Margin = Padding.Empty;
             right.Controls.Add(content, 0, 0);
+            activity.Dock = DockStyle.Fill;
+            activity.Margin = Padding.Empty;
+            right.Controls.Add(activity, 0, 1);
             footer = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2,
-                BackColor = Color.White, Padding = new Padding(24, 0, 18, 0) };
+                Padding = new Padding(32, 0, 24, 0) };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
             status.Dock = DockStyle.Fill;
             status.TextAlign = ContentAlignment.MiddleLeft;
             status.AutoEllipsis = true;
-            status.ForeColor = Muted;
-            status.Tag = Muted;
+            status.Font = Ui.Font(9f, false);
+            status.Tag = Role.Muted;
             footer.Controls.Add(status, 0, 0);
-            StyleButton(cancel, false);
             cancel.Text = "Cancelar";
+            cancel.Tag = false;
+            cancel.Font = Ui.Font(9f, false);
             cancel.Dock = DockStyle.Fill;
-            cancel.Margin = new Padding(2, 6, 0, 6);
+            cancel.Margin = new Padding(0, 7, 0, 7);
             cancel.Visible = false;
             cancel.Click += delegate { if (active != null) active.Cancel(); };
             footer.Controls.Add(cancel, 1, 0);
-            right.Controls.Add(footer, 0, 1);
+            right.Controls.Add(footer, 0, 2);
 
             BuildDisk();
             BuildCleanup();
@@ -157,8 +171,10 @@ namespace WindowsEmDia
             BuildStartup();
             BuildMaintenance();
             BuildPerformance();
+            BuildInternet();
             ShowPage(0);
             BuildThemePicker();
+            SizeChanged += delegate { ApplyCompact(); };
             FormClosing += delegate(object sender, FormClosingEventArgs args)
             {
                 if (!busy) return;
@@ -166,6 +182,30 @@ namespace WindowsEmDia
                 args.Cancel = true;
                 status.Text = "Aguarde a operação terminar antes de fechar.";
             };
+        }
+
+        private int Scaled(int value) { return (int)Math.Round(value * DeviceDpi / 96.0); }
+
+        // Below ~1100 px the sidebar collapses to icons so content keeps its room.
+        private void ApplyCompact()
+        {
+            bool small = ClientSize.Width < Scaled(1100);
+            if (small == compact) return;
+            compact = small;
+            int wide = Scaled(small ? 44 : 224);
+            shell.ColumnStyles[0].Width = Scaled(small ? 68 : 248);
+            brand.Compact = small;
+            brand.Width = wide;
+            foreach (var item in navigation)
+            {
+                item.Compact = small;
+                item.Width = wide;
+                tooltips.SetToolTip(item, small ? item.Text : null);
+            }
+            themePicker.IconOnly = small;
+            themePicker.Width = wide;
+            themeCaption.Visible = !small;
+            sidebar.Invalidate(true);
         }
 
         private void ShowPage(int index)
@@ -182,47 +222,45 @@ namespace WindowsEmDia
             if (index == 5 && !powerLoaded) RefreshPerformance();
         }
 
-        private static Label LabelFor(string text, float size, Color color, bool bold)
+        private static Label LabelFor(string text, float size, Role role, bool semibold)
         {
-            return new Label { Text = text, AutoSize = true, ForeColor = color, Tag = color,
-                Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular),
+            return new Txt { Text = text, AutoSize = true, Tag = role, Font = Ui.Font(size, semibold),
                 Margin = new Padding(0, 0, 0, 6) };
         }
 
-        private static void StyleButton(Button button, bool primary)
+        private static Label Section(string text)
         {
-            button.FlatStyle = FlatStyle.Flat;
-            button.Tag = primary;
-            button.BackColor = primary ? Forest : Color.White;
-            button.ForeColor = primary ? Color.White : Ink;
-            button.FlatAppearance.BorderColor = primary ? Forest : Line;
-            button.AutoSize = true;
-            button.MinimumSize = new Size(0, 36);
-            button.Padding = new Padding(9, 0, 9, 0);
-            button.Margin = new Padding(0, 0, 8, 0);
-            button.Cursor = Cursors.Hand;
+            var label = LabelFor(text, 11.5f, Role.Text, true);
+            label.AutoSize = false;
+            label.TextAlign = ContentAlignment.BottomLeft;
+            label.Margin = new Padding(0, 0, 0, 6);
+            return label;
         }
 
         private static Button ButtonFor(string text, Action action, bool primary)
         {
-            var button = new Button { Text = text };
-            StyleButton(button, primary);
+            var button = new Btn { Text = text, Tag = primary, Font = Ui.Font(9.5f, primary) };
             button.Click += delegate { action(); };
             return button;
         }
 
         private TableLayoutPanel CreatePage(string title, string subtitle)
         {
-            var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 20, 24, 10) };
+            var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(32, 26, 32, 10) };
             pages.Add(page);
             content.Controls.Add(page);
             var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Margin = Padding.Empty };
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             page.Controls.Add(table);
-            AddRow(table, LabelFor(title, 25, Ink, true), 49);
-            var description = LabelFor(subtitle, 10, Muted, false);
+            var heading = LabelFor(title, 20, Role.Text, true);
+            heading.AutoSize = false;
+            heading.TextAlign = ContentAlignment.BottomLeft;
+            heading.Margin = new Padding(0, 0, 0, 4);
+            AddRow(table, heading, 48);
+            var description = LabelFor(subtitle, 9.5f, Role.Muted, false);
             description.AutoSize = false;
-            AddRow(table, description, 35);
+            description.Margin = new Padding(0, 0, 0, 6);
+            AddRow(table, description, 34);
             return table;
         }
 
@@ -230,8 +268,18 @@ namespace WindowsEmDia
         {
             int row = parent.RowCount++;
             parent.RowStyles.Add(height < 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
+            if (control is CheckList || control is DataGridView) control = Framed(control);
             control.Dock = DockStyle.Fill;
             parent.Controls.Add(control, 0, row);
+        }
+
+        // One-pixel border around lists and tables, drawn by the wrapper.
+        private static Panel Framed(Control inner)
+        {
+            var frame = new Panel { Padding = new Padding(1), Margin = new Padding(0, 4, 0, 8), Tag = "frame" };
+            inner.Dock = DockStyle.Fill;
+            frame.Controls.Add(inner);
+            return frame;
         }
 
         private static FlowLayoutPanel Bar(params Control[] controls)
@@ -243,60 +291,38 @@ namespace WindowsEmDia
 
         private static Label Summary(string text)
         {
-            var label = LabelFor(text, 10, Muted, false);
+            var label = LabelFor(text, 9.5f, Role.Muted, false);
             label.AutoSize = false;
             label.AutoEllipsis = true;
+            label.Margin = new Padding(0, 0, 0, 6);
             label.TextAlign = ContentAlignment.MiddleLeft;
             return label;
         }
 
-        private static ComboBox Combo(int width)
-        {
-            var combo = new ComboBox { Width = width, DropDownStyle = ComboBoxStyle.DropDownList,
-                DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.Flat,
-                Margin = new Padding(0, 5, 8, 0), BackColor = Color.White };
-            combo.DrawItem += delegate(object sender, DrawItemEventArgs args)
-            {
-                bool selected = (args.State & DrawItemState.Selected) != 0 &&
-                    (args.State & DrawItemState.ComboBoxEdit) == 0;
-                var background = selected ? (combo.BackColor == DarkSurface ? DarkLine : Canvas) : combo.BackColor;
-                using (var brush = new SolidBrush(background)) args.Graphics.FillRectangle(brush, args.Bounds);
-                if (args.Index < 0) return;
-                TextRenderer.DrawText(args.Graphics, combo.GetItemText(combo.Items[args.Index]), combo.Font,
-                    args.Bounds, combo.ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                if (selected) args.DrawFocusRectangle();
-            };
-            return combo;
-        }
+        private static Dropdown Combo(int width) { return new Dropdown(width); }
 
-        private static CheckedListBox Checklist()
-        {
-            return new CheckedListBox { CheckOnClick = true, IntegralHeight = false,
-                BorderStyle = BorderStyle.None, BackColor = Color.White, ForeColor = Ink,
-                HorizontalScrollbar = true, Margin = new Padding(0, 3, 0, 7) };
-        }
+        private static CheckList Checklist() { return new CheckList(); }
 
         private static DataGridView Grid(string first, string second, string third)
         {
             var grid = new DataGridView { ReadOnly = true, AllowUserToAddRows = false,
                 AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false,
                 SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false,
-                BackgroundColor = Color.White, BorderStyle = BorderStyle.None, GridColor = Line,
-                EnableHeadersVisualStyles = false, ColumnHeadersHeight = 37,
-                RowTemplate = { Height = 31 }, Margin = new Padding(0, 3, 0, 0) };
-            grid.ColumnHeadersDefaultCellStyle.BackColor = Forest;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
-            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Forest;
-            grid.DefaultCellStyle.ForeColor = Ink;
-            grid.DefaultCellStyle.SelectionBackColor = Mint;
-            grid.DefaultCellStyle.SelectionForeColor = Ink;
-            grid.DefaultCellStyle.Padding = new Padding(7, 0, 4, 0);
-            grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 251, 249);
+                BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+                EnableHeadersVisualStyles = false, ColumnHeadersHeight = 38,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                RowTemplate = { Height = 36 }, Font = Ui.Font(9.5f, false) };
+            grid.ColumnHeadersDefaultCellStyle.Font = Ui.Font(9f, true);
+            grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
+            grid.DefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
             grid.Columns.Add("name", first);
             grid.Columns.Add("size", second);
             grid.Columns.Add("path", third);
-            grid.Columns[0].Width = 228;
-            grid.Columns[1].Width = 95;
+            grid.Columns[0].Width = 260;
+            grid.Columns[1].Width = 110;
+            grid.Columns[1].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+            grid.Columns[1].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
             grid.Columns[2].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
             foreach (DataGridViewColumn column in grid.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
             return grid;
@@ -311,13 +337,11 @@ namespace WindowsEmDia
                 if (drive.DriveType == DriveType.Fixed || drive.DriveType == DriveType.Removable)
                     drives.Items.Add(drive.Name);
             volumeText = Summary("Selecione uma unidade");
-            volumeText.Font = new Font("Segoe UI", 11, FontStyle.Bold);
-            volumeText.Tag = Forest;
-            volumeText.BackColor = Color.White;
-            volumeText.Padding = new Padding(12, 0, 0, 0);
-            volumeMeter = new VolumeMeter { Margin = new Padding(0, 0, 0, 11) };
-            AddRow(page, volumeText, 42);
-            AddRow(page, volumeMeter, 22);
+            volumeText.Font = Ui.Font(12f, true);
+            volumeText.Tag = Role.Text;
+            volumeMeter = new VolumeMeter();
+            AddRow(page, volumeText, 34);
+            AddRow(page, volumeMeter, 16);
             drives.SelectedIndexChanged += delegate { RefreshVolume(); };
             string system = Path.GetPathRoot(Environment.SystemDirectory);
             if (drives.Items.Count > 0) drives.SelectedIndex = Math.Max(0, drives.Items.IndexOf(system));
@@ -337,32 +361,31 @@ namespace WindowsEmDia
             {
                 using (var dialog = new FolderBrowserDialog { ShowNewFolderButton = false, Description = "Pasta a analisar" })
                     if (dialog.ShowDialog(this) == DialogResult.OK) Scan(dialog.SelectedPath);
-            }, false), parent, findDuplicates), 43);
+            }, false), parent, findDuplicates), 50);
             scanSummary = Summary("Escolha uma unidade ou pasta para começar.");
-            AddRow(page, scanSummary, 35);
-            breakdown = new SpaceBreakdown { Margin = new Padding(0, 0, 0, 8) };
-            AddRow(page, breakdown, 81);
+            AddRow(page, scanSummary, 30);
+            breakdown = new SpaceBreakdown { Margin = new Padding(0, 4, 0, 6) };
+            AddRow(page, breakdown, 78);
             view = Combo(195);
             view.AccessibleName = "Tipo de resultado";
             view.Items.AddRange(new object[] { "Pastas e arquivos", "250 maiores arquivos", "Arquivos para revisar", "Duplicados" });
             view.SelectedIndex = 0;
-            filter = new TextBox { Width = 152, Margin = new Padding(0, 5, 8, 0), AccessibleName = "Filtro" };
+            filter = new TextBox { BorderStyle = BorderStyle.None, AccessibleName = "Filtro", Font = Ui.Font(9.5f, false) };
             openItem = ButtonFor("Mostrar no Explorer", OpenDiskItem, false);
             openItem.Enabled = false;
-            var filterLabel = LabelFor("Filtrar", 9, Muted, false);
-            filterLabel.Margin = new Padding(0, 9, 5, 0);
-            AddRow(page, Bar(view, filterLabel, filter, openItem), 41);
+            AddRow(page, Bar(view, FieldFor(filter, 220, "Filtrar por nome ou local"), openItem), 46);
             diskGrid = Grid("Nome", "Tamanho", "Local");
             diskGrid.VirtualMode = true;
             diskGrid.CellValueNeeded += delegate(object sender, DataGridViewCellValueEventArgs args)
             {
                 if (args.RowIndex >= diskRows.Count) return;
                 var item = diskRows[args.RowIndex];
-                if (args.ColumnIndex == 0) args.Value = (item.DuplicateGroup > 0 ? "Grupo " + item.DuplicateGroup + " · " :
-                    (item.Folder ? "▸  " : "")) + Path.GetFileName(item.Path);
+                if (args.ColumnIndex == 0) args.Value = (item.DuplicateGroup > 0 ? "Grupo " + item.DuplicateGroup + " · " : "")
+                    + Path.GetFileName(item.Path);
                 else if (args.ColumnIndex == 1) args.Value = Disk.Size(item.Bytes);
                 else args.Value = item.Path;
             };
+            diskGrid.CellPainting += PaintDiskName;
             diskGrid.SelectionChanged += delegate { openItem.Enabled = SelectedDisk() != null; };
             diskGrid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
             {
@@ -374,6 +397,38 @@ namespace WindowsEmDia
             AddRow(page, diskGrid, -1);
             view.SelectedIndexChanged += delegate { RenderScan(); };
             filter.TextChanged += delegate { RenderScan(); };
+        }
+
+        private void PaintDiskName(object sender, DataGridViewCellPaintingEventArgs args)
+        {
+            if (args.ColumnIndex != 0 || args.RowIndex < 0 || args.RowIndex >= diskRows.Count) return;
+            args.Paint(args.CellBounds, DataGridViewPaintParts.Background | DataGridViewPaintParts.Border
+                | DataGridViewPaintParts.SelectionBackground);
+            var item = diskRows[args.RowIndex];
+            var bounds = args.CellBounds;
+            int icon = (int)(16 * args.Graphics.DpiX / 96f);
+            Ui.DrawIcon(args.Graphics, item.Folder ? "folder" : "file",
+                new RectangleF(bounds.X + 12, bounds.Y + (bounds.Height - icon) / 2f, icon, icon),
+                item.Folder ? Ui.P.Accent : Ui.P.Muted);
+            TextRenderer.DrawText(args.Graphics, Convert.ToString(args.FormattedValue), args.CellStyle.Font,
+                new Rectangle(bounds.X + 12 + icon + 8, bounds.Y, bounds.Width - icon - 24, bounds.Height), Ui.P.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            args.Handled = true;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
+
+        // Bordered text field with placeholder text, matching the framed lists and tables.
+        private static Control FieldFor(TextBox box, int width, string placeholder)
+        {
+            var field = new Panel { Tag = "field", Padding = new Padding(11, 7, 8, 0), Dock = DockStyle.Fill };
+            box.Dock = DockStyle.Fill;
+            field.Controls.Add(box);
+            var frame = new Panel { Tag = "frame", Padding = new Padding(1), Size = new Size(width, 34), Margin = new Padding(0, 0, 8, 0) };
+            frame.Controls.Add(field);
+            box.HandleCreated += delegate { SendMessage(box.Handle, 0x1501, new IntPtr(1), placeholder); };
+            return frame;
         }
 
         private void RefreshVolume()
@@ -485,7 +540,9 @@ namespace WindowsEmDia
             cleanupList = Checklist();
             foreach (var target in Disk.Targets()) cleanupList.Items.Add(new Choice<CleanupTarget>(target,
                 target.Name + "  ·  " + target.Description));
-            AddRow(page, cleanupList, 160);
+            cleanupList.RowHeight = 36;
+            cleanupList.DetailColumn = 230;
+            AddRow(page, cleanupList, 190);
             cleanButton = ButtonFor("Apagar arquivos da prévia", ClearFiles, true);
             cleanButton.Enabled = false;
             AddRow(page, Bar(ButtonFor("Gerar prévia", PreviewFiles, false), cleanButton), 43);
@@ -592,28 +649,65 @@ namespace WindowsEmDia
             public override string ToString() { return caption; }
         }
 
-        private static List<T> Selected<T>(CheckedListBox list)
+        private static List<T> Selected<T>(CheckList list)
         {
             return list.CheckedItems.Cast<Choice<T>>().Select(choice => choice.Value).ToList();
         }
 
+        private Dropdown debloatProfile;
+
         private void BuildDebloat()
         {
-            var page = CreatePage("Debloat", "Selecione apps pré-instalados como Copilot, Xbox, Teams e Outlook.");
-            deepScope = new CheckBox { AutoSize = true, Text = "Modo avançado · perfis existentes e novos usuários",
-                Margin = new Padding(0, 5, 0, 0) };
+            var page = CreatePage("Debloat", "Remova apps pré-instalados. Os perfis marcam a lista para você; dá para ajustar à mão antes de desinstalar.");
+            deepScope = new Check { AutoSize = true, Text = "Modo avançado · perfis existentes e novos usuários",
+                Margin = new Padding(8, 7, 0, 0) };
             deepScope.CheckedChanged += delegate { RenderApps(); };
-            AddRow(page, Bar(deepScope), 36);
+            debloatProfile = Combo(340);
+            debloatProfile.AccessibleName = "Perfil de remoção";
+            debloatProfile.Items.AddRange(new object[] { "Perfil: escolher à mão", "Perfil: desempenho (marca tudo)",
+                "Perfil: desempenho e trabalho (preserva apps de trabalho)" });
+            debloatProfile.SelectedIndex = 0;
+            debloatProfile.SelectedIndexChanged += delegate { ApplyDebloatProfile(); };
+            AddRow(page, Bar(debloatProfile, deepScope), 44);
             appsSummary = Summary("Consultando os aplicativos da conta…");
-            AddRow(page, appsSummary, 37);
+            AddRow(page, appsSummary, 34);
             appList = Checklist();
+            appList.DetailColumn = 280;
             AddRow(page, appList, -1);
             removeApps = ButtonFor("Desinstalar marcados", RemoveApps, true);
             removeApps.Enabled = false;
             AddRow(page, Bar(ButtonFor("Atualizar lista", RefreshApps, false), removeApps,
-                ButtonFor("Desinstalar Edge", RemoveEdge, false),
-                ButtonFor("Aplicativos instalados", delegate { OpenSettings("ms-settings:appsfeatures"); }, false)), 44);
-            AddRow(page, Summary("O Edge usa o desinstalador oficial via WinGet quando disponível. WebView2 é preservado."), 34);
+                ButtonFor("Aplicativos instalados", delegate { OpenSettings("ms-settings:appsfeatures"); }, false)), 46);
+            AddRow(page, Bar(ButtonFor("Desativar Edge", delegate { SetEdge(true); }, false),
+                ButtonFor("Reativar Edge", delegate { SetEdge(false); }, false),
+                ButtonFor("Desinstalar Edge", RemoveEdge, false)), 46);
+            AddRow(page, Summary("Desativar o Edge para o segundo plano e as atualizações, sem removê-lo. O WebView2 é preservado."), 30);
+        }
+
+        // Pre-checks the list for the chosen profile. Work apps stay unchecked in the work profile.
+        private void ApplyDebloatProfile()
+        {
+            if (appList == null || debloatProfile.SelectedIndex <= 0) return;
+            bool keepWork = debloatProfile.SelectedIndex == 2;
+            for (int i = 0; i < appList.Items.Count; i++)
+            {
+                string key = ((Choice<string>)appList.Items[i]).Value;
+                appList.SetItemChecked(i, !(keepWork && WindowsTools.WorkApps.Contains(key)));
+            }
+        }
+
+        private async void SetEdge(bool disable)
+        {
+            if (!Confirm(disable ? "Desativar o Edge sem desinstalar?\n\nIsso para o Edge em segundo plano, o início acelerado, as "
+                + "tarefas e serviços de atualização dele. Você ainda pode abri-lo. Dá para reverter em Reativar Edge."
+                : "Reativar as atualizações e o funcionamento normal do Edge?")) return;
+            await Work(disable ? "Desativando o Edge…" : "Reativando o Edge…", false, async delegate(CancellationToken token)
+            {
+                var result = await Task.Run(() => WindowsTools.DisableEdge(disable), token);
+                if (result.ExitCode != 0) throw new InvalidOperationException("O Windows não concluiu a alteração. Código " + result.ExitCode + ".");
+                if (disable && !WindowsTools.EdgeDisabled()) throw new InvalidOperationException("O Windows não confirmou a desativação do Edge.");
+                return disable ? "Edge desativado em segundo plano e nas atualizações." : "Edge reativado.";
+            });
         }
 
         private async void RemoveEdge()
@@ -646,11 +740,13 @@ namespace WindowsEmDia
             foreach (var app in WindowsTools.OptionalApps)
             {
                 bool installed = detectedApps != null && detectedApps.Contains(app.Key);
-                if (installed || deepScope.Checked)
-                    appList.Items.Add(new Choice<string>(app.Key, app.Value + (deepScope.Checked
-                        ? (detectedApps == null ? "  ·  catálogo" : (installed ? "  ·  detectado nesta conta" : "  ·  ausente nesta conta"))
-                        : "")));
+                if (!installed && !deepScope.Checked) continue;
+                string detail = deepScope.Checked
+                    ? (detectedApps == null ? "catálogo" : (installed ? "detectado nesta conta" : "ausente nesta conta")) : "";
+                if (WindowsTools.WorkApps.Contains(app.Key)) detail = detail.Length == 0 ? "usado em trabalho" : detail + ", usado em trabalho";
+                appList.Items.Add(new Choice<string>(app.Key, app.Value + (detail.Length == 0 ? "" : "  ·  " + detail)));
             }
+            ApplyDebloatProfile();
             removeApps.Text = deepScope.Checked ? "Remover dos perfis" : "Desinstalar marcados";
             removeApps.Enabled = appList.Items.Count != 0;
             if (deepScope.Checked)
@@ -693,17 +789,25 @@ namespace WindowsEmDia
                 : "Desinstalar da sua conta?";
             if (!Confirm(scope + "\nDados locais desses apps podem ser removidos.\n\n"
                 + string.Join("\n", apps.Select(app => app.Value)))) return;
+            bool restore = MessageBox.Show(this, "Criar um ponto de restauração antes? (recomendado)", Text,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             await Work("Desinstalando aplicativos…", false, async delegate(CancellationToken token)
             {
+                if (restore) RequireRestorePoint(await Task.Run(() => WindowsTools.CreateRestorePoint()));
                 var notes = new List<string>();
                 if (deep)
                 {
-                    var result = await Task.Run(() => WindowsTools.RemoveProvisionedApps(apps.Select(app => app.Key)));
-                    if (result.ExitCode < 0 || (result.ExitCode & (1 << 29)) == 0)
-                        throw new InvalidOperationException("A remoção avançada terminou sem verificação. Código " + result.ExitCode + ".");
-                    for (int i = 0; i < apps.Count; i++)
-                        notes.Add(apps[i].Value + ((result.ExitCode & (1 << i)) == 0
-                            ? " · removido ou já ausente" : " · remoção incompleta ou bloqueada"));
+                    // The helper reports one bit per app, so it takes at most 28 apps per elevated run.
+                    for (int start = 0; start < apps.Count; start += 28)
+                    {
+                        var batch = apps.Skip(start).Take(28).ToList();
+                        var result = await Task.Run(() => WindowsTools.RemoveProvisionedApps(batch.Select(app => app.Key)));
+                        if (result.ExitCode < 0 || (result.ExitCode & (1 << 29)) == 0)
+                            throw new InvalidOperationException("A remoção avançada terminou sem verificação. Código " + result.ExitCode + ".");
+                        for (int i = 0; i < batch.Count; i++)
+                            notes.Add(batch[i].Value + ((result.ExitCode & (1 << i)) == 0
+                                ? " · removido ou já ausente" : " · remoção incompleta ou bloqueada"));
+                    }
                 }
                 else
                 {
@@ -726,7 +830,7 @@ namespace WindowsEmDia
         private void BuildStartup()
         {
             var page = CreatePage("Inicialização", "Pause programas da sua conta no logon e reative as entradas quando quiser.");
-            AddRow(page, Summary("Entradas da chave Run do usuário. Mudanças valem no próximo logon."), 38);
+            AddRow(page, Summary("Entradas da chave Run do usuário. Mudanças valem no próximo logon."), 34);
             startupList = Checklist();
             AddRow(page, startupList, -1);
             AddRow(page, Bar(ButtonFor("Aplicar aos marcados", ApplyStartup, true),
@@ -741,7 +845,7 @@ namespace WindowsEmDia
                 var items = Startup.Read();
                 startupList.Items.Clear();
                 foreach (var item in items) startupList.Items.Add(new Choice<StartupItem>(item,
-                    (item.Paused ? "Pausado" : "Registrado") + "  ·  " + item.Name));
+                    item.Name + "  ·  " + (item.Paused ? "Pausado" : "Registrado")));
                 status.Text = items.Count == 0 ? "Nenhuma entrada Run do usuário foi encontrada."
                     : "Marque entradas registradas para pausar e entradas pausadas para reativar.";
             }
@@ -768,11 +872,45 @@ namespace WindowsEmDia
         private void BuildMaintenance()
         {
             var page = CreatePage("Manutenção", "Crie um ponto de restauração e use a otimização de unidades do Windows.");
-            AddRow(page, LabelFor("Restauração do sistema", 15, Ink, true), 39);
-            AddRow(page, Summary("Requer permissão administrativa e Proteção do Sistema ativa."), 36);
+            AddRow(page, Section("Restauração do sistema"), 40);
+            AddRow(page, Summary("Ativa a Proteção do Sistema se preciso e ignora o limite de 1 ponto por 24 h do Windows."), 36);
             AddRow(page, Bar(ButtonFor("Criar ponto de restauração", RestorePoint, true),
-                ButtonFor("Proteção do Sistema", delegate { LaunchSystem("SystemPropertiesProtection.exe"); }, false)), 67);
-            AddRow(page, LabelFor("Otimização de unidades", 15, Ink, true), 39);
+                ButtonFor("Restaurar sistema", delegate { LaunchSystem("rstrui.exe"); }, false),
+                ButtonFor("Proteção do Sistema", delegate { LaunchSystem("SystemPropertiesProtection.exe"); }, false)), 52);
+            AddRow(page, Section("Reparo e limpeza do Windows"), 56);
+            AddRow(page, Summary("Corrige arquivos corrompidos e libera espaço. Reparos podem levar vários minutos."), 36);
+            AddRow(page, Bar(
+                ButtonFor("Reparar o Windows (DISM + SFC)", delegate
+                {
+                    RunTool("Reparar o Windows (DISM e depois SFC)", "cmd.exe", ConsoleArgs("DISM /Online /Cleanup-Image /RestoreHealth && sfc /scannow"),
+                        true, "Reparo concluído.", true);
+                }, false),
+                ButtonFor("Verificar disco (chkdsk)", delegate
+                {
+                    RunTool("Verificar o disco do Windows", "cmd.exe", ConsoleArgs("chkdsk " + Environment.GetEnvironmentVariable("SystemDrive") + " /scan"),
+                        true, "Verificação concluída.", true);
+                }, false),
+                ButtonFor("Limpar componentes antigos", delegate
+                {
+                    RunTool("Limpar componentes antigos do Windows", "dism.exe",
+                        "/Online /Cleanup-Image /StartComponentCleanup", true, "Componentes antigos removidos.");
+                }, false)), 48);
+            AddRow(page, Bar(
+                ButtonFor("Esvaziar lixeira", delegate
+                {
+                    RunTool("Esvaziar a lixeira (permanente)", @"WindowsPowerShell\v1.0\powershell.exe",
+                        "-NoProfile -Command Clear-RecycleBin -Force -ErrorAction SilentlyContinue", false, "Lixeira esvaziada.");
+                }, false),
+                ButtonFor("Limpar cache DNS", delegate
+                {
+                    RunTool("Limpar o cache DNS", "ipconfig.exe", "/flushdns", false, "Cache DNS limpo.");
+                }, false),
+                ButtonFor("Desativar hibernação", delegate
+                {
+                    RunTool("Desativar a hibernação (libera o hiberfil.sys e a inicialização rápida)",
+                        "powercfg.exe", "/hibernate off", true, "Hibernação desativada.");
+                }, false)), 48);
+            AddRow(page, Section("Otimização de unidades"), 56);
             AddRow(page, Summary("O Windows escolhe a otimização adequada para o tipo de unidade."), 36);
             var options = Combo(115);
             options.AccessibleName = "Unidade para otimizar";
@@ -789,15 +927,35 @@ namespace WindowsEmDia
         {
             await Work("Criando ponto de restauração…", false, async delegate(CancellationToken token)
             {
-                var result = await Task.Run(() => WindowsTools.PowerShell(
-                    "$name='Windows em Dia ' + [Guid]::NewGuid().ToString('N').Substring(0,8); "
-                    + "Checkpoint-Computer -Description $name -RestorePointType MODIFY_SETTINGS; "
-                    + "if (!(Get-ComputerRestorePoint | Where-Object { $_.Description -eq $name })) { exit 2 }", true));
-                if (result.ExitCode != 0) throw new InvalidOperationException(
-                    "O Windows não confirmou a criação. Verifique a Proteção do Sistema e se já foi criado "
-                    + "um ponto nas últimas 24 horas. Código " + result.ExitCode + ".");
+                RequireRestorePoint(await Task.Run(() => WindowsTools.CreateRestorePoint()));
                 Alert("Ponto de restauração criado e verificado.");
                 return "Ponto de restauração criado.";
+            });
+        }
+
+        private static void RequireRestorePoint(ToolResult result)
+        {
+            if (result.ExitCode == 0) return;
+            throw new InvalidOperationException(result.ExitCode == 3
+                ? "Não foi possível ativar a Proteção do Sistema na unidade do Windows. Ative em Proteção do Sistema e tente de novo."
+                : "O Windows não confirmou a criação do ponto de restauração. Código " + result.ExitCode + ".");
+        }
+
+        // Runs the commands in a visible console that waits for a key and still returns the real exit code.
+        private static string ConsoleArgs(string commands)
+        {
+            return "/v:on /c \"" + commands + " & set R=!errorlevel! & echo. & echo Concluido. Pressione uma tecla para fechar. & pause >nul & exit !R!\"";
+        }
+
+        private async void RunTool(string title, string executable, string arguments, bool elevated, string done, bool visible = false)
+        {
+            if (!Confirm(title + "?")) return;
+            await Work(title + "…", false, async delegate(CancellationToken token)
+            {
+                var result = await Task.Run(() => WindowsTools.Run(executable, arguments, elevated, visible));
+                if (result.ExitCode != 0) throw new InvalidOperationException(
+                    "O Windows retornou o código " + result.ExitCode + ".");
+                return done;
             });
         }
 
@@ -837,6 +995,7 @@ namespace WindowsEmDia
             using (var token = new CancellationTokenSource())
             {
                 active = cancellable ? token : null;
+                activity.Running = true;
                 status.Text = message;
                 cancel.Visible = cancellable;
                 content.Enabled = false;
@@ -854,6 +1013,7 @@ namespace WindowsEmDia
                 finally
                 {
                     active = null;
+                    activity.Running = false;
                     cancel.Visible = false;
                     content.Enabled = true;
                     foreach (var button in navigation) button.Enabled = true;

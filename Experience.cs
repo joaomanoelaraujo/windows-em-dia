@@ -144,42 +144,31 @@ namespace WindowsEmDia
 
     internal sealed partial class MainWindow
     {
-        private ComboBox themePicker;
+        private Dropdown themePicker;
+        private Panel sideHost;
         private FlowLayoutPanel sidebar;
         private TableLayoutPanel footer;
         private int activePage;
         private bool dark;
-        private ComboBox powerPlans;
+        private Dropdown powerPlans;
         private Label powerSummary;
-        private CheckedListBox effects;
         private Button applyPower;
         private bool powerLoaded;
         private SpaceBreakdown breakdown;
         private List<DiskItem> duplicates;
-        private CheckBox deepScope;
-
-        private static readonly Color DarkCanvas = Color.FromArgb(19, 24, 34);
-        private static readonly Color DarkSurface = Color.FromArgb(30, 38, 51);
-        private static readonly Color DarkText = Color.FromArgb(236, 242, 249);
-        private static readonly Color DarkMuted = Color.FromArgb(172, 189, 207);
-        private static readonly Color DarkLine = Color.FromArgb(50, 64, 81);
-        private static readonly Color Accent = Color.FromArgb(20, 106, 100);
-        private static readonly Color DarkAccent = Color.FromArgb(138, 228, 209);
-        private static readonly Color Nav = Color.FromArgb(20, 32, 48);
-        private static readonly Color NavHover = Color.FromArgb(44, 63, 82);
+        private Check deepScope;
 
         private void BuildThemePicker()
         {
-            var caption = LabelFor("Tema", 9, Mint, true);
-            caption.Margin = new Padding(12, 26, 0, 2);
-            sidebar.Controls.Add(caption);
-            themePicker = Combo(172);
-            themePicker.FlatStyle = FlatStyle.Flat;
-            themePicker.Margin = new Padding(8, 2, 0, 0);
+            themeCaption = LabelFor("Tema", 9f, Role.Muted, true);
+            themeCaption.Location = new Point(12, 4);
+            sideFoot.Controls.Add(themeCaption);
+            themePicker = Combo(224);
+            themePicker.Location = new Point(12, 30);
             themePicker.AccessibleName = "Tema da interface";
             themePicker.Items.AddRange(new object[] { "Sistema", "Claro", "Escuro" });
             themePicker.SelectedIndex = ReadThemePreference();
-            sidebar.Controls.Add(themePicker);
+            sideFoot.Controls.Add(themePicker);
             themePicker.SelectedIndexChanged += delegate
             {
                 try { Registry.SetValue(@"HKEY_CURRENT_USER\Software\WindowsEmDia", "Tema",
@@ -222,11 +211,12 @@ namespace WindowsEmDia
         private void UsePalette(bool useDarkPalette)
         {
             dark = useDarkPalette;
-            BackColor = dark ? DarkCanvas : Canvas;
-            ForeColor = dark ? DarkText : Ink;
+            Ui.P = dark ? Ui.Dark : Ui.Light;
+            SuspendLayout();
+            BackColor = Ui.P.Canvas;
+            ForeColor = Ui.P.Text;
             StyleTree(this);
-            sidebar.BackColor = Nav;
-            footer.BackColor = dark ? DarkSurface : Color.White;
+            ResumeLayout(true);
             StyleNavigation();
             if (IsHandleCreated) StyleTitleBar();
         }
@@ -251,112 +241,64 @@ namespace WindowsEmDia
         {
             for (int i = 0; i < navigation.Count; i++)
             {
-                bool current = activePage == i;
-                var button = navigation[i];
-                button.BackColor = current ? DarkAccent : Nav;
-                button.ForeColor = current ? Nav : Color.White;
-                button.FlatAppearance.MouseOverBackColor = current ? DarkAccent : NavHover;
-                button.FlatAppearance.MouseDownBackColor = current ? DarkAccent : NavHover;
+                navigation[i].Active = activePage == i;
+                navigation[i].Invalidate();
             }
         }
 
+        // Applies palette colors to stock controls; custom controls read Ui.P when they paint.
         private void StyleTree(Control control)
         {
-            Color surface = dark ? DarkSurface : Color.White;
-            Color text = dark ? DarkText : Ink;
-            Color border = dark ? DarkLine : Line;
-            if (control is Button)
-            {
-                var button = (Button)control;
-                bool primary = Equals(button.Tag, true);
-                button.BackColor = primary ? (dark ? DarkAccent : Accent) : surface;
-                button.ForeColor = primary ? (dark ? Nav : Color.White) : text;
-                button.FlatAppearance.BorderColor = primary ? button.BackColor : border;
-                button.FlatAppearance.MouseOverBackColor = primary ? button.BackColor : (dark ? DarkLine : Canvas);
-                button.FlatAppearance.MouseDownBackColor = button.FlatAppearance.MouseOverBackColor;
-            }
-            else if (control is Label)
+            var p = Ui.P;
+            var tag = control.Tag as string;
+            if (control is Label)
             {
                 var label = (Label)control;
-                if (ReferenceEquals(label, volumeText)) label.BackColor = surface;
-                if (Equals(label.Tag, Mint)) label.ForeColor = DarkAccent;
-                else if (Equals(label.Tag, Forest)) label.ForeColor = dark ? DarkAccent : Accent;
-                else label.ForeColor = Equals(label.Tag, Ink) ? text : (dark ? DarkMuted : Muted);
+                label.BackColor = Color.Transparent;
+                label.ForeColor = label.Tag is Role && (Role)label.Tag == Role.Muted ? p.Muted
+                    : (label.Tag is Role && (Role)label.Tag == Role.Accent ? p.Accent : p.Text);
             }
             else if (control is DataGridView)
             {
                 var grid = (DataGridView)control;
-                grid.BackgroundColor = surface;
-                grid.GridColor = border;
-                grid.ColumnHeadersDefaultCellStyle.BackColor = dark ? DarkLine : Nav;
-                grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = grid.ColumnHeadersDefaultCellStyle.BackColor;
-                grid.DefaultCellStyle.BackColor = surface;
-                grid.DefaultCellStyle.ForeColor = text;
-                grid.DefaultCellStyle.SelectionBackColor = dark ? Color.FromArgb(46, 81, 88) : Color.FromArgb(219, 243, 237);
-                grid.DefaultCellStyle.SelectionForeColor = text;
-                grid.AlternatingRowsDefaultCellStyle.BackColor = dark ? Color.FromArgb(34, 44, 58) : Color.FromArgb(245, 249, 251);
+                Ui.ThemeScrollbars(grid);
+                grid.BackgroundColor = p.Surface;
+                grid.GridColor = p.Border;
+                grid.ColumnHeadersDefaultCellStyle.BackColor = p.Side;
+                grid.ColumnHeadersDefaultCellStyle.ForeColor = p.Muted;
+                grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = p.Side;
+                grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = p.Muted;
+                grid.DefaultCellStyle.BackColor = p.Surface;
+                grid.DefaultCellStyle.ForeColor = p.Text;
+                grid.DefaultCellStyle.SelectionBackColor = p.AccentSoft;
+                grid.DefaultCellStyle.SelectionForeColor = p.Text;
+                grid.Columns[grid.Columns.Count - 1].DefaultCellStyle.ForeColor = p.Muted;
+                grid.Columns[grid.Columns.Count - 1].DefaultCellStyle.SelectionForeColor = p.Muted;
             }
-            else if (control is CheckedListBox || control is ComboBox || control is TextBox || control is CheckBox)
+            else if (control is TextBox || control is CheckList)
             {
-                control.BackColor = control is CheckBox ? BackColor : surface;
-                control.ForeColor = text;
-            }
-            else if (control is VolumeMeter)
-            {
-                var meter = (VolumeMeter)control;
-                meter.TrackColor = border;
-                meter.FillColor = dark ? DarkAccent : Accent;
+                Ui.ThemeScrollbars(control);
+                control.BackColor = p.Surface;
+                control.ForeColor = p.Text;
             }
             else if (control is SpaceBreakdown)
             {
-                control.BackColor = surface;
-                control.ForeColor = text;
+                control.BackColor = p.Canvas;
+                control.ForeColor = p.Text;
+            }
+            else if (control is Panel && tag != null)
+            {
+                control.BackColor = tag == "frame" || tag == "edge" ? p.Border : p.Surface;
+            }
+            else if (control is Panel || control is FlowLayoutPanel || control is TableLayoutPanel)
+            {
+                control.BackColor = ReferenceEquals(control, footer) ? p.Surface
+                    : (control == sideHost || control == sidebar || control == sideFoot ? p.Side : p.Canvas);
             }
             foreach (Control child in control.Controls) StyleTree(child);
             control.Invalidate();
         }
 
-        private void BuildPerformance()
-        {
-            var page = CreatePage("Desempenho", "Ajuste consumo de energia e os efeitos visuais do Windows.");
-            AddRow(page, LabelFor("Energia", 16, Ink, true), 36);
-            powerSummary = Summary("Carregando os planos de energia do computador…");
-            AddRow(page, powerSummary, 34);
-            powerPlans = Combo(230);
-            powerPlans.AccessibleName = "Plano de energia";
-            applyPower = ButtonFor("Ativar plano", ApplyPower, true);
-            applyPower.Enabled = false;
-            powerPlans.SelectedIndexChanged += delegate
-            {
-                var selected = powerPlans.SelectedItem as PowerPlan;
-                applyPower.Enabled = selected != null && !selected.Active;
-            };
-            AddRow(page, Bar(powerPlans, applyPower,
-                ButtonFor("Modo de energia do Windows", delegate { OpenSettings("ms-settings:powersleep"); }, false)), 48);
-            AddRow(page, Bar(ButtonFor("Criar plano econômico", CreateEcoPlan, false)), 45);
-            AddRow(page, LabelFor("Efeitos visuais", 16, Ink, true), 36);
-            AddRow(page, Summary("As caixas marcam os efeitos ativos. Desmarque para reduzir animações."), 35);
-            effects = Checklist();
-            AddRow(page, effects, 123);
-            AddRow(page, Bar(ButtonFor("Aplicar efeitos", ApplyEffects, true),
-                ButtonFor("Reduzir animações", delegate
-                {
-                    for (int i = 0; i < effects.Items.Count; i++) effects.SetItemChecked(i, false);
-                    ApplyEffects();
-                }, false),
-                ButtonFor("Recarregar", RefreshPerformance, false)), 47);
-        }
-
-        private async void RefreshPerformance()
-        {
-            if (busy) return;
-            RefreshEffects();
-            await Work("Lendo planos de energia…", false, async delegate(CancellationToken token)
-            {
-                await LoadPlans(token);
-                return "Ajustes atualizados.";
-            });
-        }
 
         private async Task LoadPlans(CancellationToken token)
         {
@@ -396,38 +338,9 @@ namespace WindowsEmDia
             });
         }
 
-        private void RefreshEffects()
-        {
-            effects.Items.Clear();
-            for (int i = 0; i < PerformanceSettings.Effects.Length; i++)
-            {
-                try { effects.Items.Add(new Choice<int>(i, PerformanceSettings.Effects[i]), PerformanceSettings.GetEffect(i)); }
-                catch (Win32Exception) { }
-            }
-        }
-
-        private void ApplyEffects()
-        {
-            var failures = new List<string>();
-            for (int i = 0; i < effects.Items.Count; i++)
-            {
-                var option = (Choice<int>)effects.Items[i];
-                bool enabled = effects.GetItemChecked(i);
-                try
-                {
-                    if (PerformanceSettings.GetEffect(option.Value) != enabled)
-                        PerformanceSettings.SetEffect(option.Value, enabled);
-                }
-                catch (Exception error) { failures.Add(PerformanceSettings.Effects[option.Value] + " · " + error.Message); }
-            }
-            RefreshEffects();
-            status.Text = failures.Count == 0 ? "Efeitos visuais atualizados." : "Alguns efeitos não foram atualizados.";
-            if (failures.Count > 0) Alert(string.Join("\n", failures));
-        }
-
         private sealed class SpaceBreakdown : Control
         {
-            private static readonly Color[] Colors = { Color.FromArgb(45, 153, 137), Color.FromArgb(74, 133, 214),
+            private static readonly Color[] Colors = { Color.FromArgb(14, 150, 118), Color.FromArgb(70, 120, 220),
                 Color.FromArgb(153, 114, 214), Color.FromArgb(220, 139, 67), Color.FromArgb(114, 133, 154) };
             private List<KeyValuePair<string, long>> segments = new List<KeyValuePair<string, long>>();
 
@@ -442,34 +355,38 @@ namespace WindowsEmDia
 
             protected override void OnPaint(PaintEventArgs args)
             {
-                base.OnPaint(args);
+                var g = args.Graphics;
+                var p = Ui.P;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.Clear(p.Canvas);
+                float s = g.DpiX / 96f;
+                var small = Ui.Font(9f, false);
                 if (segments.Count == 0)
                 {
-                    TextRenderer.DrawText(args.Graphics, "A distribuição por tipo aparece após a análise.",
-                        Font, new Point(12, 14), ForeColor);
+                    TextRenderer.DrawText(g, "A distribuição por tipo aparece após a análise.", small,
+                        new Rectangle(0, 0, Width, Height), p.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                     return;
                 }
-                int left = 12;
-                int usableWidth = Math.Max(0, Width - 24);
+                float barHeight = 8 * s;
+                float usable = Width - 2 * s * (segments.Count - 1);
                 long total = segments.Sum(pair => pair.Value);
-                long running = 0;
+                float left = 0;
                 for (int i = 0; i < segments.Count; i++)
                 {
-                    running += segments[i].Value;
-                    int right = 12 + (int)(usableWidth * (double)running / total);
-                    using (var brush = new SolidBrush(Colors[i]))
-                        args.Graphics.FillRectangle(brush, left, 11, right - left, 9);
-                    left = right;
+                    float w = Math.Max(barHeight, usable * (float)segments[i].Value / total);
+                    Ui.FillRound(g, new RectangleF(left, 2 * s, w, barHeight), 3 * s, Colors[i], null, 0);
+                    left += w + 2 * s;
                 }
-                int cell = usableWidth / segments.Count;
+                int cell = Width / segments.Count;
                 for (int i = 0; i < segments.Count; i++)
                 {
-                    int x = 12 + i * cell;
-                    using (var brush = new SolidBrush(Colors[i])) args.Graphics.FillEllipse(brush, x, 33, 8, 8);
-                    TextRenderer.DrawText(args.Graphics, segments[i].Key, Font, new Rectangle(x + 13, 27, cell - 14, 20),
-                        ForeColor, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
-                    TextRenderer.DrawText(args.Graphics, Disk.Size(segments[i].Value), Font, new Rectangle(x + 13, 47, cell - 14, 20),
-                        ForeColor, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+                    float x = i * cell;
+                    using (var brush = new SolidBrush(Colors[i])) g.FillEllipse(brush, x, 22 * s, 8 * s, 8 * s);
+                    var box = new Rectangle((int)(x + 14 * s), (int)(15 * s), (int)(cell - 18 * s), (int)(20 * s));
+                    var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
+                    TextRenderer.DrawText(g, segments[i].Key, Ui.Font(9.5f, true), box, p.Text, flags);
+                    box.Y += (int)(19 * s);
+                    TextRenderer.DrawText(g, Disk.Size(segments[i].Value), small, box, p.Muted, flags);
                 }
             }
         }

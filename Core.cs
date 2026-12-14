@@ -351,6 +351,12 @@ namespace WindowsEmDia
                     Path.Combine(windows, "Temp")),
                 new CleanupTarget("Cache de shaders DirectX", "Shaders antigos que o Windows pode recompilar.",
                     Path.Combine(local, "D3DSCache")),
+                new CleanupTarget("Cache do Windows Update", "Pacotes de atualização já baixados. Exige administrador.",
+                    Path.Combine(windows, "SoftwareDistribution", "Download")),
+                new CleanupTarget("Relatórios de erro e dumps", "Relatórios do Windows e despejos de falhas de aplicativos.",
+                    Path.Combine(local, "CrashDumps"), Path.Combine(local, "Microsoft", "Windows", "WER"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                        "Microsoft", "Windows", "WER", "ReportArchive")),
                 new CleanupTarget("Cache do npm", "Pacotes antigos do cache local padrão do npm.",
                     Path.Combine(local, "npm-cache", "_cacache"))
             };
@@ -549,7 +555,35 @@ namespace WindowsEmDia
             new KeyValuePair<string, string>("Microsoft.WindowsFeedbackHub", "Hub de Comentários"),
             new KeyValuePair<string, string>("Microsoft.People", "Pessoas"),
             new KeyValuePair<string, string>("Microsoft.MicrosoftOfficeHub", "Hub do Microsoft 365"),
-            new KeyValuePair<string, string>("Clipchamp.Clipchamp", "Microsoft Clipchamp")
+            new KeyValuePair<string, string>("Clipchamp.Clipchamp", "Microsoft Clipchamp"),
+            new KeyValuePair<string, string>("Microsoft.BingSearch", "Pesquisa do Bing no Iniciar"),
+            new KeyValuePair<string, string>("Microsoft.MixedReality.Portal", "Portal de Realidade Misturada"),
+            new KeyValuePair<string, string>("Microsoft.Microsoft3DViewer", "Visualizador 3D"),
+            new KeyValuePair<string, string>("Microsoft.Print3D", "Print 3D"),
+            new KeyValuePair<string, string>("Microsoft.SkypeApp", "Skype"),
+            new KeyValuePair<string, string>("Microsoft.OneConnect", "Planos Móveis"),
+            new KeyValuePair<string, string>("Microsoft.Wallet", "Microsoft Pay"),
+            new KeyValuePair<string, string>("MicrosoftCorporationII.MicrosoftFamily", "Microsoft Family"),
+            new KeyValuePair<string, string>("Microsoft.MicrosoftStickyNotes", "Notas Autoadesivas"),
+            new KeyValuePair<string, string>("Microsoft.Whiteboard", "Microsoft Whiteboard"),
+            new KeyValuePair<string, string>("Microsoft.PowerAutomateDesktop", "Power Automate"),
+            new KeyValuePair<string, string>("MicrosoftCorporationII.QuickAssist", "Assistência Rápida"),
+            new KeyValuePair<string, string>("microsoft.windowscommunicationsapps", "Email e Calendário"),
+            new KeyValuePair<string, string>("SpotifyAB.SpotifyMusic", "Spotify"),
+            new KeyValuePair<string, string>("Disney.37853FC22B2CE", "Disney+"),
+            new KeyValuePair<string, string>("4DF9E0F8.Netflix", "Netflix"),
+            new KeyValuePair<string, string>("AmazonVideo.PrimeVideo", "Prime Video"),
+            new KeyValuePair<string, string>("BytedancePte.Ltd.TikTok", "TikTok"),
+            new KeyValuePair<string, string>("king.com.CandyCrushSaga", "Candy Crush Saga"),
+            new KeyValuePair<string, string>("king.com.CandyCrushSodaSaga", "Candy Crush Soda Saga")
+        };
+
+        // Apps that the "Desempenho e trabalho" removal profile keeps.
+        public static readonly HashSet<string> WorkApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Microsoft.OutlookForWindows", "MSTeams", "Microsoft.Todos", "Microsoft.MicrosoftOfficeHub",
+            "Microsoft.MicrosoftStickyNotes", "Microsoft.Whiteboard", "Microsoft.PowerAutomateDesktop",
+            "MicrosoftCorporationII.QuickAssist", "microsoft.windowscommunicationsapps"
         };
 
         public static ToolResult PowerShell(string code, bool elevated)
@@ -583,6 +617,69 @@ namespace WindowsEmDia
                 "} catch { $failed=$true }; if($failed) { $result=$result -bor (1 -shl $i) } }; exit $result", true);
         }
 
+        // Exit: 0 ok, 2 not confirmed, 3 System Protection could not be enabled.
+        // Lifts the Windows 24h throttle only for this call, then restores the previous value.
+        public static ToolResult CreateRestorePoint()
+        {
+            return PowerShell("$drive=$env:SystemDrive+'\\'; $name='Windows em Dia ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); "
+                + "$key='HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore'; $freq='SystemRestorePointCreationFrequency'; "
+                + "$old=(Get-ItemProperty $key -ErrorAction SilentlyContinue).$freq; "
+                + "try { try { Enable-ComputerRestore -Drive $drive } catch { exit 3 }; "
+                + "Set-ItemProperty $key $freq 0 -Type DWord; "
+                + "Checkpoint-Computer -Description $name -RestorePointType MODIFY_SETTINGS } "
+                + "finally { if ($old -eq $null) { Remove-ItemProperty $key $freq -ErrorAction SilentlyContinue } "
+                + "else { Set-ItemProperty $key $freq $old -Type DWord } }; "
+                + "if (!(Get-ComputerRestorePoint | Where-Object { $_.Description -eq $name })) { exit 2 }", true);
+        }
+
+        private const string EdgePolicy = @"Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge";
+        private const string EdgeUpdatePolicy = @"Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\EdgeUpdate";
+        private const string EdgeStableUpdate = "Update{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}";
+
+        // Stops Edge from running in the background and updating, without uninstalling it (WebView2 stays).
+        public static ToolResult DisableEdge(bool disable)
+        {
+            return PowerShell(EdgeScript(disable), true);
+        }
+
+        internal static string EdgeScript(bool disable)
+        {
+            string services = "foreach($n in 'edgeupdate','edgeupdatem','MicrosoftEdgeElevationService'){ "
+                + "if(Get-Service -Name $n -ErrorAction SilentlyContinue){ ";
+            string script;
+            if (disable)
+                script = "$p='" + EdgePolicy + "'; $u='" + EdgeUpdatePolicy + "'; "
+                    + "foreach($k in $p,$u){ if(!(Test-Path $k)){ New-Item -Path $k -Force | Out-Null } }; "
+                    + "New-ItemProperty -Path $p -Name StartupBoostEnabled -Value 0 -PropertyType DWord -Force | Out-Null; "
+                    + "New-ItemProperty -Path $p -Name BackgroundModeEnabled -Value 0 -PropertyType DWord -Force | Out-Null; "
+                    + "New-ItemProperty -Path $u -Name '" + EdgeStableUpdate + "' -Value 0 -PropertyType DWord -Force | Out-Null; "
+                    + services + "Set-Service -Name $n -StartupType Disabled; Stop-Service -Name $n -Force -ErrorAction SilentlyContinue } }; "
+                    + "Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdate*' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null; "
+                    + RemoveEdgeAutoLaunch + "Stop-Process -Name msedge -Force -ErrorAction SilentlyContinue";
+            else
+                script = "Remove-ItemProperty -Path '" + EdgePolicy + "' -Name StartupBoostEnabled,BackgroundModeEnabled -ErrorAction SilentlyContinue; "
+                    + "Remove-ItemProperty -Path '" + EdgeUpdatePolicy + "' -Name '" + EdgeStableUpdate + "' -ErrorAction SilentlyContinue; "
+                    + services + "Set-Service -Name $n -StartupType Manual } }; "
+                    + "Set-Service -Name edgeupdate -StartupType Automatic -ErrorAction SilentlyContinue; "
+                    + "Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdate*' -ErrorAction SilentlyContinue | Enable-ScheduledTask | Out-Null";
+            return script;
+        }
+
+        private const string RemoveEdgeAutoLaunch =
+            "foreach($run in 'Registry::HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',"
+            + "'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'){ "
+            + "$item=Get-ItemProperty -Path $run -ErrorAction SilentlyContinue; if($item){ "
+            + "$item.PSObject.Properties | Where-Object { $_.Name -like 'MicrosoftEdgeAutoLaunch*' } | ForEach-Object { "
+            + "Remove-ItemProperty -Path $run -Name $_.Name -ErrorAction SilentlyContinue } } }; ";
+
+        // True when the Edge policy and updater services show it is disabled.
+        public static bool EdgeDisabled()
+        {
+            object boost = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", null);
+            object start = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\edgeupdate", "Start", null);
+            return boost != null && Convert.ToInt32(boost) == 0 && (start == null || Convert.ToInt32(start) == 4);
+        }
+
         public static ToolResult RemoveEdge()
         {
             string winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -595,12 +692,18 @@ namespace WindowsEmDia
 
         public static ToolResult Run(string executable, string arguments, bool elevated)
         {
+            return Run(executable, arguments, elevated, false);
+        }
+
+        // visible: show the console window so long jobs (DISM, SFC) display their progress.
+        public static ToolResult Run(string executable, string arguments, bool elevated, bool visible)
+        {
             var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, executable), arguments)
             {
                 WorkingDirectory = Environment.SystemDirectory,
                 UseShellExecute = elevated,
-                CreateNoWindow = !elevated,
-                WindowStyle = ProcessWindowStyle.Hidden
+                CreateNoWindow = !elevated && !visible,
+                WindowStyle = visible ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
             };
             if (elevated) info.Verb = "runas";
             else { info.RedirectStandardOutput = true; info.RedirectStandardError = true; }
